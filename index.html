@@ -2956,14 +2956,18 @@ function calcModularPricing(config) {
     addonsSubtotal += annual;
   } else perAddon.whatsapp = null;
 
+  // Setups de add-ons = cobros ÚNICOS: fuera del ACV y del MRR (dic-2026).
+  let setupsTotal = 0;
+
   // KPI Dashboard
   const kd = (config.addons && config.addons.kpiDash) || {};
   if (kd.on) {
     const setup   = kd.setupOverride   != null ? Number(kd.setupOverride)   : ADDON_DEFAULTS.kpiDash.setup;
     const monthly = kd.monthlyOverride != null ? Number(kd.monthlyOverride) : ADDON_DEFAULTS.kpiDash.monthly;
-    const annual  = setup + monthly * 12;
+    const annual  = monthly * 12;
     perAddon.kpiDash = { key:'kpiDash', label: ADDON_DEFAULTS.kpiDash.label, setup, monthly, annual };
     addonsSubtotal += annual;
+    setupsTotal += setup;
   } else perAddon.kpiDash = null;
 
   // ERP
@@ -2971,25 +2975,22 @@ function calcModularPricing(config) {
   if (erp.on) {
     const setup   = erp.setupOverride   != null ? Number(erp.setupOverride)   : ADDON_DEFAULTS.erp.setup;
     const monthly = erp.monthlyOverride != null ? Number(erp.monthlyOverride) : ADDON_DEFAULTS.erp.monthly;
-    const annual  = setup + monthly * 12;
+    const annual  = monthly * 12;
     perAddon.erp = { key:'erp', label: ADDON_DEFAULTS.erp.label, setup, monthly, annual };
     addonsSubtotal += annual;
+    setupsTotal += setup;
   } else perAddon.erp = null;
 
-  // ── BUNDLE ──
-  let discountPct;
-  if (config.bundle && config.bundle.discountPct != null) {
-    discountPct = Number(config.bundle.discountPct);
-  } else {
-    discountPct = BUNDLE_TIERS[activeModuleCount] || 0;
-  }
+  // ── BUNDLE ── retirado (dic-2026): sin regla automática; sólo un % explícito (ligas viejas).
+  const discountPct = (config.bundle && config.bundle.discountPct != null)
+    ? Number(config.bundle.discountPct) : 0;
   const discountable  = modulesSubtotal + addonsSubtotal;
   const discountAmt   = discountable * (discountPct / 100);
 
   // ── TOTALES ──
   const impl = Number(config.impl != null ? config.impl : IMPL_FEE_DEFAULT) || 0;
   const acv         = baseAnnual + modulesSubtotal + addonsSubtotal - discountAmt;
-  const totalYear1  = acv + impl;
+  const totalYear1  = acv + impl + setupsTotal;
   const monthlyEq   = acv / 12;
 
   return {
@@ -3004,6 +3005,7 @@ function calcModularPricing(config) {
     discountPct,
     discountAmt,
     impl,
+    setupsTotal,
     acv,
     totalYear1,
     monthlyEq,
@@ -3140,7 +3142,7 @@ function renderBreakdownRows(d, tbodyEl, isAnnual, en) {
     // Add-ons
     ['whatsapp','kpiDash','erp'].forEach(k => {
       const a = r.perAddon[k];
-      if (!a) return;
+      if (!a || !a.annual) return;  // sólo setup → va abajo, como pago único
       const desc = en ? _BREAK_ADDON_DESC_EN[k] : _BREAK_ADDON_DESC_ES[k];
       pushRow(_BREAK_ADDON_LABEL[k], _brkEsc(desc), _brkMoney(d, a.annual, en), { style: 'background:#f0fdf4' });
     });
@@ -3177,9 +3179,12 @@ function renderBreakdownRows(d, tbodyEl, isAnnual, en) {
       { style: 'background:#fafcff' }
     );
 
+    // Setups de add-ons: pagos ÚNICOS, en su propia línea, nunca dentro de la suscripción.
+    _setupRows(r, en).forEach(row => pushRow(row.label, _brkEsc(row.desc), _brkMoney(d, row.amt, en), { style: 'background:#fafcff' }));
+
     // Total
     const subAmt = isAnnual ? (r.acv * adpFactor(d)) : r.acv;
-    const total  = subAmt + r.impl;
+    const total  = subAmt + r.impl + (r.setupsTotal || 0);
     rows.push('<tr class="total-row"><td colspan="2"><strong>' + (en ? 'Total first year' : 'Total primer año') + '</strong></td><td><strong>' + _brkMoney(d, total, en) + '</strong></td></tr>');
   } else {
     // ── Legacy (v<5) breakdown ──
@@ -3219,6 +3224,24 @@ function renderBreakdownRows(d, tbodyEl, isAnnual, en) {
 
   tbodyEl.innerHTML = rows.join('');
   return true;
+}
+
+// Cobros únicos de add-ons (setup del tablero KPIs, integración ERP) como renglones
+// propios. Se separan de la suscripción para que nunca se lean como parte del MRR.
+function _setupRows(r, en) {
+  const out = [];
+  const kd = r.perAddon && r.perAddon.kpiDash, erp = r.perAddon && r.perAddon.erp;
+  if (kd && kd.setup > 0) out.push({
+    label: en ? 'KPI dashboard setup (one-time)' : 'Setup del tablero de KPIs (pago único)',
+    desc: en ? 'Design and build of the custom dashboard.' : 'Diseño y construcción del tablero personalizado.',
+    amt: kd.setup,
+  });
+  if (erp && erp.setup > 0) out.push({
+    label: en ? 'ERP integration (one-time)' : 'Integración ERP (pago único)',
+    desc: en ? 'Connection, parametrization and go-live with your ERP.' : 'Conexión, parametrización y puesta en marcha con tu ERP.',
+    amt: erp.setup,
+  });
+  return out;
 }
 
 // ── PROPOSAL MODULES BREAKDOWN (client view) ───────────────────────────────
@@ -6250,7 +6273,7 @@ function docPage1(d, r, cfg, level) {
     rows.push({
       c: _BREAK_ADDON_LABEL[k],
       d: DOC_SHORT_DESC[k],
-      sub: a.setup ? ('Setup único de ' + docMoneyD(d, a.setup)) : '',
+      sub: a.setup ? ('Setup único de ' + docMoneyD(d, a.setup) + ', se cobra aparte') : '',
       amt: a.annual,
     });
   });
@@ -6275,7 +6298,7 @@ function docPage1(d, r, cfg, level) {
   const subtotal   = r.modulesSubtotal + r.addonsSubtotal;
   const annualDisc = r.acv * (pct / 100);
   const prepay     = r.acv - annualDisc;
-  const totalY1    = prepay + r.impl;
+  const totalY1    = prepay + r.impl + (r.setupsTotal || 0);
 
   // Sin descuento de bundle, `subtotal` y `acv` son el MISMO número: repetirlo en dos
   // renglones seguidos solo hace ruido. Se muestra el desglose únicamente cuando hay
@@ -6293,6 +6316,8 @@ function docPage1(d, r, cfg, level) {
       ? '<div class="doc-total-row disc"><span>Descuento por pago anual anticipado (' + docInt(pct) + '%)</span><span>−' + docMoneyD(d, annualDisc) + '</span></div>'
       : [])
     .concat('<div class="doc-total-row"><span>Implementación (pago único)</span><span>' + docMoneyD(d, r.impl) + '</span></div>')
+    .concat(_setupRows(r, false).map(row =>
+      '<div class="doc-total-row"><span>' + docEsc(row.label) + '</span><span>' + docMoneyD(d, row.amt) + '</span></div>'))
     .join('');
 
   const intro = level >= 2
