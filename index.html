@@ -2696,7 +2696,25 @@ function adpOn(d) { return adpOf(d) > 0; }
 // puramente presentacional — el motor, el ACV y los totales son idénticos en los
 // dos modos. Lo decide el vendedor en el Cotizador del OS; si no viene en el
 // payload es modular, que es como se emitió todo hasta ago-2026.
-function licOf(d) { return (d && d.lic === 'gen') ? 'gen' : 'mod'; }
+function licOf(d) { return (d && (d.lic === 'gen' || tminOf(d) != null)) ? 'gen' : 'mod'; }
+
+// ── Tarifa mínima (dic-2026) ─────────────────────────────────────────────────
+// Hasta TARIFA_MIN.maxOps operaciones al año, los MÓDULOS (juntos, prendidos los que
+// sean) valen una mensualidad fija; add-ons e implementación se suman aparte. En pesos
+// es precio FIJO: el OS hornea en `tmin` el USD anual que, convertido con el `tc` de la
+// liga, da exactamente la mensualidad en MXN. Una liga con `tmin` se presenta siempre
+// como UNA "Licencia Birdie": el precio ya no es por módulo. Gemelos de
+// DEFAULT_PRICING_CONFIG.tarifaMinima / tarifaMinimaAnual en pricingEngine.ts del OS.
+const TARIFA_MIN = { maxOps: 100, mensualUsd: 150, mensualMxn: 3000 };
+function tminDe(ops, mods) {
+  const n = Math.max(0, Number(ops) || 0);
+  const hay = ['eos', 'validai', 'mve'].some(function (k) { return !!(mods && mods[k] && mods[k].on); });
+  return (hay && n <= TARIFA_MIN.maxOps) ? TARIFA_MIN.mensualUsd * 12 : null;
+}
+function tminOf(d) {
+  const n = Number(d && d.tmin);
+  return (d && d.tmin != null && isFinite(n) && n > 0) ? n : null;
+}
 
 // ── Moneda de la propuesta (0148 del OS, nov-2026) ───────────────────────────
 // El motor y el payload están SIEMPRE en USD. Si la liga trae `cur:'MXN'` y `tc`
@@ -2941,6 +2959,23 @@ function calcModularPricing(config) {
     modulesSubtotal += modRevenue;
   }
 
+  // ── TARIFA MÍNIMA (dic-2026) ── hasta TARIFA_MIN.maxOps operaciones, los módulos valen
+  // un monto fijo (`config.tmin`, USD anual ya resuelto), repartido en proporción a la lista.
+  const tminRaw = Number(config.tmin);
+  const tmin = (activeModuleCount > 0 && config.tmin != null && tminRaw > 0) ? tminRaw : null;
+  if (tmin != null) {
+    const lista = modulesSubtotal;
+    for (const k of moduleKeys) {
+      const pm = perModule[k];
+      if (!pm) continue;
+      pm.revenue = tmin * (lista > 0 ? pm.revenue / lista : 1 / activeModuleCount);
+      pm.gross = pm.revenue - pm.varCost;
+      pm.margin = pm.revenue > 0 ? pm.gross / pm.revenue : 0;
+      pm.belowMinMargin = pm.revenue > 0 ? (pm.margin < MARGIN_FLOOR) : false;
+    }
+    modulesSubtotal = tmin;
+  }
+
   // ── ADD-ONS ──
   const perAddon = {};
   let addonsSubtotal = 0;
@@ -3009,6 +3044,7 @@ function calcModularPricing(config) {
     acv,
     totalYear1,
     monthlyEq,
+    tmin,
   };
 }
 
@@ -3429,6 +3465,7 @@ function configFromPayload(d) {
     },
     bundle: d.bundle || { discountPct: null },
     impl:   d.impl != null ? d.impl : IMPL_FEE_DEFAULT,
+    tmin:   tminOf(d),
   };
 }
 
@@ -3781,6 +3818,7 @@ function readModularConfig() {
     },
     bundle: { discountPct: (document.getElementById('mod-bundle-pct') && document.getElementById('mod-bundle-pct').value !== '') ? parseNum(document.getElementById('mod-bundle-pct').value) : null },
     impl: num('mod-impl', IMPL_FEE_DEFAULT),
+    tmin: tminDe(ops, { eos: { on: ck('mod-eos-on') }, validai: { on: ck('mod-validai-on') }, mve: { on: ck('mod-mve-on') } }),
   };
 }
 
@@ -4428,6 +4466,7 @@ function generateProposal() {
   // Operaciones adicionales: tarifa YA resuelta en USD (gemelo de buildPayloadV5 del OS).
   const ovgR = ops > 0 ? ovgRate(cfg.modules, ops) : null;
   if (ovgR != null) data.ovg = { f: OVG_DEFAULT.freePct, r: ovgR };
+  if (r.tmin != null) data.tmin = r.tmin;
 
   const encoded = enc(data);
   const url = window.location.href.split('?')[0] + '?p=' + encoded;
